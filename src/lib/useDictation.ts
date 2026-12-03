@@ -1,88 +1,80 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { getMic, RealtimeSession } from "./realtime";
+import { DictationStream } from "./dictation";
 
-export type DictationState = "idle" | "connecting" | "listening" | "finishing";
+export type DictationState = "idle" | "listening" | "finishing";
 
 /**
- * Streaming dictation over a Realtime transcription session.
- * `text` updates word by word while the user speaks; `stop()` resolves with the final transcript.
+ * Streaming dictation. Listening starts on tap (audio is captured while the connection
+ * opens); `text` updates word by word; `stop()` resolves with the final transcript.
  */
 export function useDictation() {
   const [state, setState] = useState<DictationState>("idle");
+  const [connected, setConnected] = useState(false);
   const [text, setText] = useState("");
   const [error, setError] = useState<string | null>(null);
-  const session = useRef<RealtimeSession | null>(null);
+  const stream = useRef<DictationStream | null>(null);
   const partial = useRef("");
   const done = useRef<((t: string) => void) | null>(null);
-  const stopping = useRef(false);
 
-  const start = useCallback(async () => {
-    if (session.current) return;
+  const reset = () => {
+    stream.current?.close();
+    stream.current = null;
+    done.current = null;
+    setState("idle");
+    setConnected(false);
+    setText("");
+  };
+
+  /** Call directly from the tap handler (no await before it): iOS needs the gesture. */
+  const start = useCallback(() => {
+    if (stream.current) return;
     setError(null);
     setText("");
     partial.current = "";
-    setState("connecting");
-    const s = new RealtimeSession(
-      { kind: "transcription" },
-      {
-        onInputDelta: (d) => {
-          partial.current += d;
-          setText(partial.current.trimStart());
-        },
-        onInputDone: (t) => done.current?.(t.trim()),
-        // After stop, an empty buffer commit errors harmlessly; don't surface that.
-        onError: (m) => {
-          if (stopping.current) done.current?.("");
-          else setError(m);
-        },
+    const s = new DictationStream({
+      onDelta: (d) => {
+        partial.current += d;
+        setText(partial.current.trimStart());
       },
-    );
-    session.current = s;
-    try {
-      const mic = await getMic();
-      await s.connect(mic);
-      if (session.current === s) setState("listening");
-    } catch (e) {
-      s.close();
-      session.current = null;
-      setState("idle");
+      onDone: (t) => done.current?.(t.trim()),
+      onConnected: () => setConnected(true),
+      onError: (m) => {
+        // While stopping, an error (e.g. nothing was said) just means "no transcript".
+        if (done.current) done.current("");
+        else {
+          setError(m);
+          reset();
+        }
+      },
+    });
+    stream.current = s;
+    setState("listening");
+    s.start().catch((e) => {
       setError(e instanceof Error ? e.message : "Couldn't start dictation");
-    }
+      reset();
+    });
   }, []);
 
   /** Stops listening and resolves with the final transcript (empty if nothing was said). */
   const stop = useCallback(async (): Promise<string> => {
-    const s = session.current;
+    const s = stream.current;
     if (!s) return "";
     setState("finishing");
-    stopping.current = true;
     const final = await new Promise<string>((resolve) => {
-      const timer = setTimeout(() => resolve(partial.current.trim()), 2500);
+      const timer = setTimeout(() => resolve(partial.current.trim()), 5000);
       done.current = (t) => {
         clearTimeout(timer);
         resolve(t || partial.current.trim());
       };
-      s.setLive(false);
-      s.commit();
+      void s.finish();
     });
-    done.current = null;
-    stopping.current = false;
-    s.close();
-    session.current = null;
-    setState("idle");
-    setText("");
+    reset();
     return final;
   }, []);
 
-  const cancel = useCallback(() => {
-    session.current?.close();
-    session.current = null;
-    done.current = null;
-    setState("idle");
-    setText("");
-  }, []);
+  const cancel = useCallback(() => reset(), []);
 
-  useEffect(() => () => session.current?.close(), []);
+  useEffect(() => () => stream.current?.close(), []);
 
-  return { state, text, error, start, stop, cancel, clearError: () => setError(null) };
+  return { state, connected, text, error, start, stop, cancel, clearError: () => setError(null) };
 }

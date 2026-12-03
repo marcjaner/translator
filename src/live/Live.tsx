@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { errorText } from "../lib/api";
 import { speak, unlockAudio } from "../lib/audio";
 import { type Conversation, uid } from "../lib/conversation";
-import { getMic, RealtimeSession } from "../lib/realtime";
+import { getMic, RealtimeSession, releaseMic } from "../lib/realtime";
 import { LANG_LABEL, type Lang, type Pair } from "../lib/types";
 
 /**
@@ -137,6 +137,7 @@ export function Live({ convo, pair }: { convo: Conversation; pair: Pair }) {
       sessions.current[side]?.close();
       sessions.current[side] = null;
     }
+    releaseMic();
   }, [commit]);
 
   useEffect(() => {

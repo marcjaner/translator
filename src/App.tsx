@@ -6,6 +6,7 @@ import { Settings } from "./components/Settings";
 import { stopSpeech, unlockAudio } from "./lib/audio";
 import { useConversation } from "./lib/conversation";
 import { prefs } from "./lib/prefs";
+import { prefetchTokens } from "./lib/tokens";
 import { configured, supabase } from "./lib/supabase";
 import type { Message, Mode, Pair } from "./lib/types";
 import { Live } from "./live/Live";
@@ -67,6 +68,18 @@ function Main({
   const [mode, setModeState] = useState<Mode>(preview && location.search.includes("live") ? "live" : preview ? "written" : prefs.mode);
   const [pair, setPairState] = useState<Pair>(prefs.pair);
   const [settings, setSettings] = useState(false);
+  // Fetch realtime tokens ahead of time (also wakes the server function), and again whenever
+  // the app comes back to the foreground, so no flow waits on a token round trip.
+  useEffect(() => {
+    if (preview) return;
+    const warm = () =>
+      document.visibilityState === "visible" &&
+      prefetchTokens([{ kind: "transcription" }, { kind: "translation", target: pair }, { kind: "translation", target: "zh" }]);
+    warm();
+    document.addEventListener("visibilitychange", warm);
+    return () => document.removeEventListener("visibilitychange", warm);
+  }, [pair, preview]);
+
   const convo = useConversation(import.meta.env.DEV && preview ? PREVIEW_MESSAGES : undefined);
 
   const setMode = (m: Mode) => {

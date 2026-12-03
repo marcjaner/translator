@@ -1,4 +1,4 @@
-import { api } from "./api";
+import { getToken } from "./tokens";
 import type { Lang } from "./types";
 
 /**
@@ -43,7 +43,7 @@ export class RealtimeSession {
   ) {}
 
   async connect(mic: MediaStream, opts: { live?: boolean } = {}): Promise<void> {
-    const { value: secret } = await api.realtimeToken(this.session);
+    const secret = await getToken(this.session);
     if (this.closed) return;
 
     const pc = new RTCPeerConnection();
@@ -164,15 +164,23 @@ export class RealtimeSession {
 
 let micPromise: Promise<MediaStream> | null = null;
 
-/** One shared microphone stream for the whole app. Asks for permission on first use. */
+/** One shared microphone stream (live mode). Asks for permission on first use. */
 export function getMic(): Promise<MediaStream> {
-  if (!micPromise) {
-    micPromise = navigator.mediaDevices
-      .getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } })
-      .catch((e) => {
-        micPromise = null;
-        throw new Error(e?.name === "NotAllowedError" ? "Microphone access is blocked. Allow it in your browser settings." : "No microphone available.");
-      });
-  }
+  if (!micPromise) micPromise = openMic().catch((e) => ((micPromise = null), Promise.reject(e)));
   return micPromise;
+}
+
+/** Stop the shared mic so the browser's recording indicator goes away. */
+export function releaseMic() {
+  const p = micPromise;
+  micPromise = null;
+  p?.then((s) => s.getTracks().forEach((t) => t.stop())).catch(() => {});
+}
+
+export function openMic(): Promise<MediaStream> {
+  return navigator.mediaDevices
+    .getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } })
+    .catch((e) => {
+      throw new Error(e?.name === "NotAllowedError" ? "Microphone access is blocked. Allow it in your browser settings." : "No microphone available.");
+    });
 }

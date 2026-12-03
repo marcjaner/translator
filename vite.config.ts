@@ -11,7 +11,7 @@ function csp(supabaseUrl: string): Plugin {
     "style-src 'self' 'unsafe-inline'",
     "img-src 'self' data: blob:",
     "media-src 'self' blob:",
-    `connect-src 'self' ${supabase} https://api.openai.com`,
+    `connect-src 'self' ${supabase} https://api.openai.com wss://api.openai.com`,
     "font-src 'self'",
     "object-src 'none'",
     "base-uri 'self'",

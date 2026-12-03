@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { api, errorText } from "../lib/api";
-import { onPlaybackChange, speak, unlockAudio } from "../lib/audio";
+import { onPlaybackChange, prefetchSpeech, speak, unlockAudio } from "../lib/audio";
+import { prefetchTokens } from "../lib/tokens";
 import { type Conversation, uid } from "../lib/conversation";
 import { useDictation } from "../lib/useDictation";
 import { toPinyin } from "../lib/pinyin";
@@ -48,6 +49,7 @@ export function Written({ convo, pair }: Props) {
         const translation = await api.translate(source, target, convo.context(), (soFar) =>
           convo.update(id, { translation: soFar }),
         );
+        prefetchSpeech(translation, target);
         const pinyin = target === "zh" ? await toPinyin(translation).catch(() => null) : null;
         convo.update(id, { translation, pinyin, status: undefined });
       } catch (e) {
@@ -76,6 +78,7 @@ export function Written({ convo, pair }: Props) {
       });
       setSelected(null);
       if (ready) {
+        prefetchSpeech(ready, target);
         const pinyin = target === "zh" ? await toPinyin(ready).catch(() => null) : null;
         convo.update(id, { pinyin, status: undefined });
         return;
@@ -138,12 +141,7 @@ export function Written({ convo, pair }: Props) {
       provisional.current.abort?.abort();
       provisional.current = { source: "", result: null, abort: null };
       setDraft(null);
-      await dict.start();
-      return;
-    }
-    if (dict.state === "connecting") {
-      dict.cancel();
-      setDraft(null);
+      dict.start(); // synchronous: must run inside the tap for iOS audio capture
       return;
     }
     if (dict.state !== "listening") return;
@@ -155,6 +153,9 @@ export function Written({ convo, pair }: Props) {
     if (!reuse) p.abort?.abort();
     await send(final, reuse);
   };
+
+  // Dictation token ready before the first tap.
+  useEffect(() => prefetchTokens([{ kind: "transcription" }]), []);
 
   // ── handwriting ────────────────────────────────────────────────────────────
   const onChar = useCallback((ch: string, replaceLast: boolean) => {
@@ -259,7 +260,7 @@ export function Written({ convo, pair }: Props) {
               ref={field}
               rows={1}
               value={shown}
-              placeholder={dict.state === "connecting" ? "Connecting…" : listening ? "Listening…" : "Message"}
+              placeholder={listening ? "Listening…" : "Message"}
               readOnly={listening}
               inputMode={pad ? "none" : "text"}
               enterKeyHint="send"
@@ -275,7 +276,7 @@ export function Written({ convo, pair }: Props) {
           </div>
           {listening ? (
             <button className="ib solid" onClick={toggleDictation} aria-label="Stop" disabled={dict.state === "finishing"}>
-              {dict.state === "connecting" ? <Spinner /> : <span className="stop-sq" />}
+              {dict.state === "finishing" ? <Spinner /> : <span className="stop-sq" />}
             </button>
           ) : empty ? (
             <>

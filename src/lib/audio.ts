@@ -16,7 +16,25 @@ export function unlockAudio() {
   });
 }
 
-const cache = new Map<string, string>();
+// Generated audio per text, as object URLs. Holds the in-flight promise so a play request
+// made while a prefetch is running reuses it instead of starting a second one.
+const cache = new Map<string, Promise<string>>();
+
+function audioUrl(text: string, lang: Lang): Promise<string> {
+  const key = `${lang}:${text}`;
+  let url = cache.get(key);
+  if (!url) {
+    url = api.speech(text, lang).then((b) => URL.createObjectURL(b));
+    cache.set(key, url);
+    url.catch(() => cache.delete(key));
+  }
+  return url;
+}
+
+/** Generate speech in the background so ▶ plays instantly later. */
+export function prefetchSpeech(text: string, lang: Lang) {
+  if (text.trim()) audioUrl(text.trim(), lang).catch(() => {});
+}
 let playing: string | null = null;
 const listeners = new Set<(key: string | null) => void>();
 
@@ -46,17 +64,13 @@ export async function speak(text: string, lang: Lang, key = text): Promise<void>
     player.pause();
     return;
   }
-  const cacheKey = `${lang}:${text}`;
   setPlaying(key);
-  let url = cache.get(cacheKey);
-  if (!url) {
-    try {
-      url = URL.createObjectURL(await api.speech(text, lang));
-    } catch (e) {
-      setPlaying(null);
-      throw e;
-    }
-    cache.set(cacheKey, url);
+  let url: string;
+  try {
+    url = await audioUrl(text.trim(), lang);
+  } catch (e) {
+    setPlaying(null);
+    throw e;
   }
   if (playing !== key) return; // cancelled while loading
   player.src = url;
