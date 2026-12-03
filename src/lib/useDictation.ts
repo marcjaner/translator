@@ -76,5 +76,8 @@ export function useDictation() {
 
   useEffect(() => () => stream.current?.close(), []);
 
-  return { state, connected, text, error, start, stop, cancel, clearError: () => setError(null) };
+  /** Resume audio capture from a user gesture (iOS may start it suspended). */
+  const nudge = useCallback(() => stream.current?.resume(), []);
+
+  return { state, connected, text, error, start, stop, cancel, nudge, clearError: () => setError(null) };
 }

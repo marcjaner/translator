@@ -63,6 +63,10 @@ export class DictationStream {
     this.node = node;
   }
 
+  resume() {
+    if (this.ctx.state === "suspended") void this.ctx.resume();
+  }
+
   private openSocket(token: string) {
     if (this.closed) return;
     const ws = new WebSocket(WS_URL, ["realtime", `openai-insecure-api-key.${token}`]);

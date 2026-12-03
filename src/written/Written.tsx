@@ -4,6 +4,7 @@ import { onPlaybackChange, prefetchSpeech, speak, unlockAudio } from "../lib/aud
 import { prefetchTokens } from "../lib/tokens";
 import { type Conversation, uid } from "../lib/conversation";
 import { useDictation } from "../lib/useDictation";
+import { usePushToTalk } from "../lib/usePushToTalk";
 import { toPinyin } from "../lib/pinyin";
 import { hasCJK, LANG_SHORT, type Lang, type Message, type Pair } from "../lib/types";
 import { DrawPad } from "./DrawPad";
@@ -134,16 +135,17 @@ export function Written({ convo, pair }: Props) {
     return () => clearTimeout(t);
   }, [dict.text, dict.state, convo, route]);
 
-  const toggleDictation = async () => {
+  const startDictation = () => {
+    if (dict.state !== "idle") return;
     unlockAudio();
-    if (dict.state === "idle") {
-      setPad(false);
-      provisional.current.abort?.abort();
-      provisional.current = { source: "", result: null, abort: null };
-      setDraft(null);
-      dict.start(); // synchronous: must run inside the tap for iOS audio capture
-      return;
-    }
+    setPad(false);
+    provisional.current.abort?.abort();
+    provisional.current = { source: "", result: null, abort: null };
+    setDraft(null);
+    dict.start(); // synchronous: must run inside the press for iOS audio capture
+  };
+
+  const finishDictation = async () => {
     if (dict.state !== "listening") return;
     const final = await dict.stop();
     const p = provisional.current;
@@ -153,6 +155,17 @@ export function Written({ convo, pair }: Props) {
     if (!reuse) p.abort?.abort();
     await send(final, reuse);
   };
+
+  // Same button behaviour as live mode: hold to talk, or tap to start and tap again to send.
+  const talk = usePushToTalk({
+    active: dict.state === "listening",
+    start: startDictation,
+    stop: () => void finishDictation(),
+    onGestureEnd: () => {
+      unlockAudio();
+      dict.nudge();
+    },
+  });
 
   // Dictation token ready before the first tap.
   useEffect(() => prefetchTokens([{ kind: "transcription" }]), []);
@@ -260,7 +273,7 @@ export function Written({ convo, pair }: Props) {
               ref={field}
               rows={1}
               value={shown}
-              placeholder={listening ? "Listening…" : "Message"}
+              placeholder={listening ? (talk.pressing ? "Listening… release to send" : "Listening… tap ■ to send") : "Message"}
               readOnly={listening}
               inputMode={pad ? "none" : "text"}
               enterKeyHint="send"
@@ -274,20 +287,23 @@ export function Written({ convo, pair }: Props) {
               }}
             />
           </div>
-          {listening ? (
-            <button className="ib solid" onClick={toggleDictation} aria-label="Stop" disabled={dict.state === "finishing"}>
-              {dict.state === "finishing" ? <Spinner /> : <span className="stop-sq" />}
+          {/* Fixed slots, so the mic button stays the same element while it is held. */}
+          {empty && !listening && (
+            <button className={`ib${pad ? " on" : ""}`} onClick={() => setPad((p) => !p)} aria-label="Draw characters">
+              <PenIcon />
             </button>
-          ) : empty ? (
-            <>
-              <button className={`ib${pad ? " on" : ""}`} onClick={() => setPad((p) => !p)} aria-label="Draw characters">
-                <PenIcon />
-              </button>
-              <button className="ib" onClick={toggleDictation} aria-label="Dictate">
-                <MicIcon />
-              </button>
-            </>
-          ) : (
+          )}
+          {(empty || listening) && (
+            <button
+              className={`ib talk-ib${listening ? " solid" : ""}`}
+              aria-label={listening ? (talk.pressing ? "Release to send" : "Tap to send") : "Dictate (tap or hold)"}
+              disabled={dict.state === "finishing"}
+              {...talk.handlers}
+            >
+              {dict.state === "finishing" ? <Spinner /> : listening ? <span className="stop-sq" /> : <MicIcon />}
+            </button>
+          )}
+          {!empty && !listening && (
             <button className="ib solid" onClick={submit} aria-label="Send">
               <SendIcon />
             </button>

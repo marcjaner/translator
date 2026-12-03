@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { usePushToTalk } from "../lib/usePushToTalk";
 import { errorText } from "../lib/api";
 import { speak, unlockAudio } from "../lib/audio";
 import { type Conversation, uid } from "../lib/conversation";
@@ -9,7 +10,7 @@ import { LANG_LABEL, type Lang, type Pair } from "../lib/types";
  * Face-to-face mode. The phone lies flat: the Chinese speaker gets the top half
  * (upside down), the phone owner (ES/EN) the bottom half.
  *
- * Two translation sessions share the mic, one per direction. Holding a half's button
+ * Two translation sessions share the mic, one per direction. Pressing a half's button (hold, or tap on / tap off)
  * unmutes only that speaker's session; the other keeps receiving silence.
  */
 
@@ -23,10 +24,10 @@ interface Exchange {
   committed: boolean;
 }
 
-const COPY: Record<Lang, { hold: string; talk: string; release: string; connecting: string; replay: string; retry: string }> = {
-  zh: { hold: "按住说话", talk: "说话", release: "松开发送", connecting: "连接中…", replay: "点击文字重播", retry: "重试" },
-  es: { hold: "Mantén pulsado para hablar", talk: "Hablar", release: "Suelta para enviar", connecting: "Conectando…", replay: "Toca el texto para repetir", retry: "Reintentar" },
-  en: { hold: "Hold to talk", talk: "Talk", release: "Release to send", connecting: "Connecting…", replay: "Tap text to replay", retry: "Retry" },
+const COPY: Record<Lang, { hold: string; talk: string; release: string; tapSend: string; connecting: string; replay: string; retry: string }> = {
+  zh: { hold: "点击或按住说话", talk: "说话", release: "松开发送", tapSend: "点击发送", connecting: "连接中…", replay: "点击文字重播", retry: "重试" },
+  es: { hold: "Toca o mantén pulsado para hablar", talk: "Hablar", release: "Suelta para enviar", tapSend: "Toca para enviar", connecting: "Conectando…", replay: "Toca el texto para repetir", retry: "Reintentar" },
+  en: { hold: "Tap or hold to talk", talk: "Talk", release: "Release to send", tapSend: "Tap to send", connecting: "Connecting…", replay: "Tap text to replay", retry: "Retry" },
 };
 
 /** After the speaker releases, wait this long without new text before the exchange is final. */
@@ -206,6 +207,13 @@ export function Live({ convo, pair }: { convo: Conversation; pair: Pair }) {
     scheduleSettle(side);
   };
 
+  // Same button behaviour as written mode: hold to talk, or tap to start and tap again to send.
+  const resumeAudio = () => void audioCtx.current?.resume();
+  const talkButtons = {
+    zh: usePushToTalk({ active: talking === "zh", start: () => press("zh"), stop: () => release("zh"), onGestureEnd: resumeAudio }),
+    other: usePushToTalk({ active: talking === "other", start: () => press("other"), stop: () => release("other"), onGestureEnd: resumeAudio }),
+  };
+
   const replay = async (ex: Exchange) => {
     unlockAudio();
     const target: Lang = ex.speaker === "zh" ? pairRef.current : "zh";
@@ -256,13 +264,7 @@ export function Live({ convo, pair }: { convo: Conversation; pair: Pair }) {
           <button
             className={`talk${isTalking ? " hot" : ""}${blocked ? " dim" : ""}`}
             disabled={blocked && !isTalking}
-            onPointerDown={(e) => {
-              e.currentTarget.setPointerCapture(e.pointerId);
-              press(side);
-            }}
-            onPointerUp={() => release(side)}
-            onPointerCancel={() => release(side)}
-            onContextMenu={(e) => e.preventDefault()}
+            {...talkButtons[side].handlers}
           >
             {status === "connecting" ? (
               copy.connecting
@@ -275,7 +277,7 @@ export function Live({ convo, pair }: { convo: Conversation; pair: Pair }) {
                   <i />
                   <i />
                 </span>
-                {copy.release}
+                {talkButtons[side].pressing ? copy.release : copy.tapSend}
               </>
             ) : (
               <>● {copy.talk}</>
