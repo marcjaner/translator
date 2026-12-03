@@ -1,0 +1,13 @@
+node_modules
+dist
+.env
+.env.*
+!.env.example
+supabase/.branches
+supabase/.temp
+supabase/functions/.env
+.DS_Store
+*.tsbuildinfo
+.vercel
+.env*
+!.env.example
