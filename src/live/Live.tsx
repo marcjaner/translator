@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { errorText } from "../lib/api";
 import { speak, unlockAudio } from "../lib/audio";
 import { type Conversation, uid } from "../lib/conversation";
-import { getMic, RealtimeSession, releaseMic } from "../lib/realtime";
+import { getMic, RealtimeSession } from "../lib/realtime";
 import { LANG_LABEL, type Lang, type Pair } from "../lib/types";
 
 /**
@@ -92,6 +92,14 @@ export function Live({ convo, pair }: { convo: Conversation; pair: Pair }) {
   );
 
   const talkingRef = useRef<Side | null>(null);
+  // Plays translated audio through a hold-and-release buffer. Created on the first tap (iOS).
+  const audioCtx = useRef<AudioContext | null>(null);
+  useEffect(() => () => void audioCtx.current?.close().catch(() => {}), []);
+
+  /** Translations wait while anyone is talking, then play from the start. */
+  const holdPlayback = (hold: boolean) => {
+    for (const s of Object.values(sessions.current)) s?.setHold(hold);
+  };
 
   // ── connect both directions ────────────────────────────────────────────────
   const connect = useCallback(async () => {
@@ -100,8 +108,6 @@ export function Live({ convo, pair }: { convo: Conversation; pair: Pair }) {
     setError(null);
     for (const s of Object.values(sessions.current)) s?.close();
     try {
-      const mic = await getMic();
-      if (gen !== generation.current) return;
       const make = (side: Side, target: Lang) =>
         new RealtimeSession(
           { kind: "translation", target },
@@ -116,7 +122,8 @@ export function Live({ convo, pair }: { convo: Conversation; pair: Pair }) {
       const zh = make("zh", pairRef.current);
       const other = make("other", "zh");
       sessions.current = { zh, other };
-      await Promise.all([zh.connect(mic, { live: false }), other.connect(mic, { live: false })]);
+      // Connect without the mic: no permission prompt until someone actually presses Talk.
+      await Promise.all([zh.connect(), other.connect()]);
       if (gen !== generation.current) {
         zh.close();
         other.close();
@@ -137,7 +144,6 @@ export function Live({ convo, pair }: { convo: Conversation; pair: Pair }) {
       sessions.current[side]?.close();
       sessions.current[side] = null;
     }
-    releaseMic();
   }, [commit]);
 
   useEffect(() => {
@@ -170,7 +176,25 @@ export function Live({ convo, pair }: { convo: Conversation; pair: Pair }) {
     latest.current = ex;
     talkingRef.current = side;
     setTalking(side);
-    sessions.current[side]?.setLive(true);
+    if (!audioCtx.current) audioCtx.current = new AudioContext();
+    void audioCtx.current.resume();
+    for (const s of Object.values(sessions.current)) void s?.useGate(audioCtx.current);
+    holdPlayback(true);
+    const session = sessions.current[side];
+    if (session?.hasMic) {
+      session.setLive(true);
+      return;
+    }
+    // First press: ask for the mic (once per app launch), plug it into both directions.
+    void getMic()
+      .then(async (mic) => {
+        await Promise.all(Object.values(sessions.current).map((s) => s?.attachMic(mic, false)));
+        if (talkingRef.current === side) sessions.current[side]?.setLive(true);
+      })
+      .catch((e) => {
+        setError(e instanceof Error ? e.message : "Microphone unavailable");
+        release(side);
+      });
   };
 
   const release = (side: Side) => {
@@ -178,6 +202,7 @@ export function Live({ convo, pair }: { convo: Conversation; pair: Pair }) {
     sessions.current[side]?.setLive(false);
     talkingRef.current = null;
     setTalking(null);
+    holdPlayback(false);
     scheduleSettle(side);
   };
 

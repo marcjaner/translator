@@ -1,4 +1,4 @@
-import { openMic } from "./realtime";
+import { getMic } from "./realtime";
 import { getToken } from "./tokens";
 
 /**
@@ -33,7 +33,7 @@ export class DictationStream {
   private held: ArrayBuffer[] = [];
   private ready = false;
   private closed = false;
-  private stream: MediaStream | null = null;
+  private source: MediaStreamAudioSourceNode | null = null;
   private node: AudioWorkletNode | null = null;
   private readyWaiters: Array<() => void> = [];
 
@@ -48,13 +48,11 @@ export class DictationStream {
       .then((t) => this.openSocket(t))
       .catch(() => this.fail(OFFLINE));
 
-    const [stream] = await Promise.all([openMic(), this.ctx.audioWorklet.addModule("/pcm-worklet.js")]);
-    if (this.closed) {
-      stream.getTracks().forEach((t) => t.stop());
-      return;
-    }
-    this.stream = stream;
+    // Shared app-wide mic: after the first prompt in a session, this resolves instantly.
+    const [stream] = await Promise.all([getMic(), this.ctx.audioWorklet.addModule("/pcm-worklet.js")]);
+    if (this.closed) return;
     const source = this.ctx.createMediaStreamSource(stream);
+    this.source = source;
     const node = new AudioWorkletNode(this.ctx, "pcm-capture");
     node.port.onmessage = (e: MessageEvent<ArrayBuffer>) => this.push(e.data);
     source.connect(node);
@@ -134,11 +132,12 @@ export class DictationStream {
   }
 
   private stopCapture() {
+    // Only disconnect: the mic stream is shared and stays open for the rest of the session.
+    this.source?.disconnect();
+    this.source = null;
     this.node?.port.close();
     this.node?.disconnect();
     this.node = null;
-    this.stream?.getTracks().forEach((t) => t.stop());
-    this.stream = null;
   }
 
   close() {

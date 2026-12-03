@@ -12,7 +12,7 @@ interface Props {
   context: string;
 }
 
-const RECOGNISE_AFTER_MS = 650;
+const RECOGNISE_AFTER_MS = 400;
 
 export function DrawPad({ onChar, onBackspace, onClose, context }: Props) {
   const canvas = useRef<HTMLCanvasElement>(null);
@@ -185,7 +185,7 @@ export function DrawPad({ onChar, onBackspace, onClose, context }: Props) {
             </button>
           ))
         ) : (
-          <span className="cand-hint">{busy ? "…" : "Draw one character"}</span>
+          <span className="cand-hint">{busy ? "Reading…" : "Draw one character"}</span>
         )}
         <button
           className="cand key"

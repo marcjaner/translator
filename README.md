@@ -2,8 +2,10 @@
 
 Chinese ⇄ Spanish / English translator for the phone. Web app (add to Home Screen), two modes:
 
-- **Live**: phone flat on the table, one half per person. Hold to talk; speech is translated and spoken
-  aloud in real time (`gpt-realtime-translate`, one WebRTC session per direction).
+- **Live**: phone flat on the table, one half per person. Hold to talk; speech is translated in real
+  time (`gpt-realtime-translate`, one WebRTC session per direction). The translated audio is held
+  while anyone is talking and plays from the start on release (`public/gate-worklet.js`), so it never
+  talks over the speaker. The mic is only requested on the first press.
 - **Written**: a conversation thread. Type, dictate (streaming transcript with a provisional
   translation while you speak) or draw Chinese characters. Tap ▶ to hear a translation.
 

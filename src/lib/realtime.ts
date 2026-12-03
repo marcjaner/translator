@@ -36,13 +36,23 @@ export class RealtimeSession {
   private audio: HTMLAudioElement | null = null;
   private closed = false;
   private dcOpen: Promise<void> | null = null;
+  private sender: RTCRtpSender | null = null;
+  private remote: MediaStream | null = null;
+  private gate: AudioWorkletNode | null = null;
+  private gateCtx: AudioContext | null = null;
+  private gateWired = false;
+  private holding = false;
 
   constructor(
     private readonly session: SessionKind,
     private readonly handlers: RealtimeHandlers,
   ) {}
 
-  async connect(mic: MediaStream, opts: { live?: boolean } = {}): Promise<void> {
+  /**
+   * Connects. `mic` is optional: without it the session connects with an empty audio slot
+   * (no microphone prompt), and `attachMic()` plugs the mic in later, on first use.
+   */
+  async connect(mic?: MediaStream, opts: { live?: boolean } = {}): Promise<void> {
     const secret = await getToken(this.session);
     if (this.closed) return;
 
@@ -54,17 +64,15 @@ export class RealtimeSession {
       audio.autoplay = true;
       this.audio = audio;
       pc.ontrack = (e) => {
+        this.remote = e.streams[0];
         audio.srcObject = e.streams[0];
         audio.play().catch(() => {});
+        this.wireGate();
       };
     }
 
-    const source = mic.getAudioTracks()[0];
-    if (!source) throw new Error("No microphone");
-    const track = source.clone();
-    track.enabled = opts.live ?? true;
-    this.track = track;
-    pc.addTrack(track, new MediaStream([track]));
+    this.sender = pc.addTransceiver("audio", { direction: "sendrecv" }).sender;
+    if (mic) await this.attachMic(mic, opts.live ?? true);
 
     const dc = pc.createDataChannel("oai-events");
     this.dc = dc;
@@ -125,6 +133,50 @@ export class RealtimeSession {
     if (this.dc?.readyState === "open") this.dc.send(JSON.stringify(event));
   }
 
+  /**
+   * Route the translated audio through a hold-and-release buffer (see gate-worklet.js), so
+   * it can wait until the speaker has finished. Call from a tap: iOS starts audio only then.
+   */
+  async useGate(ctx: AudioContext) {
+    if (this.gate || this.closed) return;
+    await loadGateWorklet(ctx);
+    this.gateCtx = ctx;
+    this.gate = new AudioWorkletNode(ctx, "gate", { outputChannelCount: [1] });
+    this.gate.connect(ctx.destination);
+    this.gate.port.postMessage({ hold: this.holding });
+    this.wireGate();
+  }
+
+  private wireGate() {
+    if (this.gateWired || !this.gate || !this.gateCtx || !this.remote || !this.audio) return;
+    this.gateWired = true;
+    this.gateCtx.createMediaStreamSource(this.remote).connect(this.gate);
+    // The element must keep "playing" the remote stream for Web Audio to receive it (Chrome),
+    // but muted: what's heard now comes out of the gate.
+    this.audio.muted = true;
+  }
+
+  /** Hold translated audio (someone is talking) or release it to play. */
+  setHold(hold: boolean) {
+    this.holding = hold;
+    this.gate?.port.postMessage({ hold });
+  }
+
+  /** Plug a (shared) mic stream into this session without renegotiating. */
+  async attachMic(mic: MediaStream, live = false) {
+    if (this.track || !this.sender) return;
+    const source = mic.getAudioTracks()[0];
+    if (!source) throw new Error("No microphone");
+    const track = source.clone();
+    track.enabled = live;
+    this.track = track;
+    await this.sender.replaceTrack(track);
+  }
+
+  get hasMic() {
+    return this.track !== null;
+  }
+
   /** Mute/unmute this session's mic (push-to-talk). */
   setLive(live: boolean) {
     if (this.track) this.track.enabled = live;
@@ -156,28 +208,48 @@ export class RealtimeSession {
       () => {
         pc?.close();
         if (audio) audio.srcObject = null;
+        this.gate?.disconnect();
       },
       this.session.kind === "translation" ? 1500 : 0,
     );
   }
 }
 
+const gateModules = new WeakMap<AudioContext, Promise<void>>();
+function loadGateWorklet(ctx: AudioContext) {
+  let p = gateModules.get(ctx);
+  if (!p) {
+    p = ctx.audioWorklet.addModule("/gate-worklet.js");
+    gateModules.set(ctx, p);
+  }
+  return p;
+}
+
 let micPromise: Promise<MediaStream> | null = null;
 
-/** One shared microphone stream (live mode). Asks for permission on first use. */
+/**
+ * One shared microphone stream for the whole app session (dictation and live mode).
+ * iOS Home Screen apps can't remember mic permission between launches, so we ask at most
+ * once per launch, on first use, and keep the stream until the app goes to the background.
+ */
 export function getMic(): Promise<MediaStream> {
-  if (!micPromise) micPromise = openMic().catch((e) => ((micPromise = null), Promise.reject(e)));
+  if (micPromise) {
+    // A stream whose tracks ended (e.g. the OS took the mic) can't be reused.
+    const p = micPromise;
+    return p.then((s) => (s.getAudioTracks().some((t) => t.readyState === "live") ? s : ((micPromise = null), getMic())));
+  }
+  micPromise = openMic().catch((e) => ((micPromise = null), Promise.reject(e)));
   return micPromise;
 }
 
-/** Stop the shared mic so the browser's recording indicator goes away. */
+/** Stop the shared mic so the recording indicator goes away (call when the app is hidden). */
 export function releaseMic() {
   const p = micPromise;
   micPromise = null;
   p?.then((s) => s.getTracks().forEach((t) => t.stop())).catch(() => {});
 }
 
-export function openMic(): Promise<MediaStream> {
+function openMic(): Promise<MediaStream> {
   return navigator.mediaDevices
     .getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } })
     .catch((e) => {

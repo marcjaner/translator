@@ -6,6 +6,7 @@ import { Settings } from "./components/Settings";
 import { stopSpeech, unlockAudio } from "./lib/audio";
 import { useConversation } from "./lib/conversation";
 import { prefs } from "./lib/prefs";
+import { releaseMic } from "./lib/realtime";
 import { prefetchTokens } from "./lib/tokens";
 import { configured, supabase } from "./lib/supabase";
 import type { Message, Mode, Pair } from "./lib/types";
@@ -76,8 +77,10 @@ function Main({
       document.visibilityState === "visible" &&
       prefetchTokens([{ kind: "transcription" }, { kind: "translation", target: pair }, { kind: "translation", target: "zh" }]);
     warm();
-    document.addEventListener("visibilitychange", warm);
-    return () => document.removeEventListener("visibilitychange", warm);
+    // Release the shared mic in the background so the recording indicator goes away.
+    const onVis = () => (document.visibilityState === "hidden" ? releaseMic() : warm());
+    document.addEventListener("visibilitychange", onVis);
+    return () => document.removeEventListener("visibilitychange", onVis);
   }, [pair, preview]);
 
   const convo = useConversation(import.meta.env.DEV && preview ? PREVIEW_MESSAGES : undefined);
